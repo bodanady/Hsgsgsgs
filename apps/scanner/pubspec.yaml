@@ -1,0 +1,25 @@
+name: scanner_pro
+description: "سكانر برو - مسح الكتب والمستندات وتحويلها PDF"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  google_mlkit_document_scanner: ^0.7.2
+  pdf: ^3.13.1
+  image: ^4.13.1
+  path_provider: ^2.1.6
+  share_plus: ^13.3.1
+  open_filex: ^5.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
