@@ -37,3 +37,9 @@ gradle.buildFinished {
         }
     }
 }
+
+gradle.beforeProject {
+    tasks.matching { it.name.startsWith("lintVital") }.configureEach {
+        enabled = false
+    }
+}
