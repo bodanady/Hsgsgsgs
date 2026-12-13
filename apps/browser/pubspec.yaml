@@ -9,7 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_inappwebview: ^6.0.0
+  flutter_inappwebview: ^6.2.0-beta.3
   shared_preferences: ^2.3.2
 
 dev_dependencies:
