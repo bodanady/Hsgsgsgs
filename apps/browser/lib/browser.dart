@@ -1,42 +1,29 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'store.dart';
 
 const _desktopUA =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-/// قواعد حجب إعلانات أساسية (نطاقات إعلانات وتتبع مشهورة).
-List<ContentBlocker> _adBlockers() {
-  const domains = [
-    'doubleclick.net',
-    'googlesyndication.com',
-    'googleadservices.com',
-    'adservice.google.com',
-    'pagead2.googlesyndication.com',
-    'connect.facebook.net',
-    'analytics.twitter.com',
-    'ads.yahoo.com',
-    'amazon-adsystem.com',
-    'adnxs.com',
-    'criteo.com',
-    'taboola.com',
-    'outbrain.com',
-    'popads.net',
-    'propellerads.com',
-    'adsterra.com',
-  ];
-  return [
-    for (final d in domains)
-      ContentBlocker(
-        trigger: ContentBlockerTrigger(
-          urlFilter: '.*${d.replaceAll('.', r'\.')}.*',
-        ),
-        action: ContentBlockerAction(type: ContentBlockerActionType.BLOCK),
-      ),
-  ];
-}
+const _adDomains = [
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'adservice.google.com',
+  'connect.facebook.net',
+  'analytics.twitter.com',
+  'ads.yahoo.com',
+  'amazon-adsystem.com',
+  'adnxs.com',
+  'criteo.com',
+  'taboola.com',
+  'outbrain.com',
+  'popads.net',
+  'propellerads.com',
+  'adsterra.com',
+];
 
 class BrowserTab {
   final int id;
@@ -46,9 +33,7 @@ class BrowserTab {
   bool isHome;
   bool incognito;
   bool desktopMode;
-  InAppWebViewController? controller;
-  PullToRefreshController? pullToRefresh;
-  FindInteractionController? findController;
+  WebViewController? controller;
 
   BrowserTab({
     required this.id,
@@ -123,9 +108,16 @@ class _BrowserPageState extends State<BrowserPage> {
       _current = _tabs.length - 1;
       _syncAddress();
     });
+    if (url != null) _ensureController(_tab).loadRequest(Uri.parse(url));
   }
 
   void _closeTab(int index) {
+    final closing = _tabs[index];
+    if (closing.incognito) {
+      closing.controller?.clearCache();
+      closing.controller?.clearLocalStorage();
+      WebViewCookieManager().clearCookies();
+    }
     setState(() {
       _tabs.removeAt(index);
       if (_tabs.isEmpty) {
@@ -138,43 +130,89 @@ class _BrowserPageState extends State<BrowserPage> {
     });
   }
 
+  WebViewController _ensureController(BrowserTab tab) {
+    if (tab.controller != null) return tab.controller!;
+    final c = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(const Color(0xFF0E1116))
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onProgress: (p) {
+            if (mounted) setState(() => tab.progress = p / 100);
+          },
+          onPageStarted: (url) {
+            if (!mounted) return;
+            setState(() {
+              tab.url = url;
+              tab.progress = 0.05;
+              if (tab.id == _tab.id) _syncAddress();
+            });
+          },
+          onPageFinished: (url) async {
+            final title = await tab.controller?.getTitle() ?? '';
+            if (!mounted) return;
+            setState(() {
+              tab.url = url;
+              if (title.isNotEmpty) tab.title = title;
+              tab.progress = 1;
+              if (tab.id == _tab.id) _syncAddress();
+            });
+            if (_store.darkPages) _applyDark(tab);
+            if (!tab.incognito) {
+              await _store.addHistory(tab.title, tab.url);
+            }
+          },
+          onNavigationRequest: (req) {
+            final url = req.url;
+            if (_store.adBlock &&
+                _adDomains.any((d) => url.contains(d))) {
+              return NavigationDecision.prevent;
+            }
+            if (url.startsWith('http://') ||
+                url.startsWith('https://') ||
+                url.startsWith('about:')) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
+          onWebResourceError: (err) {
+            if (mounted) setState(() => tab.progress = 1);
+          },
+        ),
+      );
+    if (tab.desktopMode) c.setUserAgent(_desktopUA);
+    tab.controller = c;
+    return c;
+  }
+
+  void _applyDark(BrowserTab tab) {
+    tab.controller?.runJavaScript(
+      "var s=document.getElementById('__dark');"
+      "if(!s){s=document.createElement('style');s.id='__dark';"
+      "s.innerHTML='html{filter:invert(1) hue-rotate(180deg);background:#111}"
+      "img,video,iframe{filter:invert(1) hue-rotate(180deg)}';"
+      "document.head.appendChild(s);}",
+    );
+  }
+
+  void _removeDark(BrowserTab tab) {
+    tab.controller?.runJavaScript(
+        "var s=document.getElementById('__dark');if(s)s.remove();");
+  }
+
   void _openUrl(String url) {
     if (url.isEmpty) return;
     setState(() {
       _tab.isHome = false;
       _tab.url = url;
     });
-    _tab.controller?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+    _ensureController(_tab).loadRequest(Uri.parse(url));
     _addressFocus.unfocus();
   }
 
   void _submitAddress(String text) {
     final url = resolveInput(text, _store);
     if (url.isNotEmpty) _openUrl(url);
-  }
-
-  InAppWebViewSettings _settings(BrowserTab tab) {
-    return InAppWebViewSettings(
-      javaScriptEnabled: true,
-      useShouldOverrideUrlLoading: true,
-      mediaPlaybackRequiresUserGesture: false,
-      allowsInlineMediaPlayback: true,
-      incognito: tab.incognito,
-      cacheEnabled: !tab.incognito,
-      supportZoom: true,
-      builtInZoomControls: true,
-      displayZoomControls: false,
-      userAgent: tab.desktopMode ? _desktopUA : null,
-      forceDark: _store.darkPages ? ForceDark.ON : ForceDark.OFF,
-      contentBlockers: _store.adBlock ? _adBlockers() : null,
-      transparentBackground: true,
-    );
-  }
-
-  Future<void> _applySettingsToAll() async {
-    for (final t in _tabs) {
-      await t.controller?.setSettings(settings: _settings(t));
-    }
   }
 
   @override
@@ -201,7 +239,9 @@ class _BrowserPageState extends State<BrowserPage> {
                     for (final t in _tabs)
                       KeyedSubtree(
                         key: ValueKey(t.id),
-                        child: t.isHome ? _homePage(t) : _webView(t),
+                        child: t.isHome
+                            ? _homePage(t)
+                            : WebViewWidget(controller: _ensureController(t)),
                       ),
                   ],
                 ),
@@ -219,84 +259,67 @@ class _BrowserPageState extends State<BrowserPage> {
     final bookmarked = !_tab.isHome && _store.isBookmarked(_tab.url);
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
-      child: Row(
-        children: [
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                color: _tab.incognito
-                    ? const Color(0xFF2A2438)
-                    : const Color(0xFF1E2632),
-                borderRadius: BorderRadius.circular(28),
-              ),
-              child: Row(
-                children: [
-                  const SizedBox(width: 12),
-                  Icon(
-                    _tab.incognito
-                        ? Icons.visibility_off
-                        : (_tab.url.startsWith('https')
-                            ? Icons.lock
-                            : Icons.search),
-                    size: 18,
-                    color: const Color(0xFF8FA3BF),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _addressCtrl,
-                      focusNode: _addressFocus,
-                      textDirection: TextDirection.ltr,
-                      textAlign: TextAlign.left,
-                      keyboardType: TextInputType.url,
-                      textInputAction: TextInputAction.go,
-                      style: const TextStyle(fontSize: 15),
-                      decoration: const InputDecoration(
-                        hintText: 'ابحث أو اكتب رابط',
-                        hintStyle: TextStyle(color: Color(0xFF64748F)),
-                        border: InputBorder.none,
-                        contentPadding:
-                            EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                      ),
-                      onChanged: (v) => setState(
-                          () => _suggestions = _store.suggestions(v)),
-                      onSubmitted: _submitAddress,
-                    ),
-                  ),
-                  if (!_tab.isHome)
-                    IconButton(
-                      icon: Icon(
-                        bookmarked ? Icons.star : Icons.star_border,
-                        color: bookmarked
-                            ? const Color(0xFFFFC24B)
-                            : const Color(0xFF8FA3BF),
-                        size: 20,
-                      ),
-                      onPressed: () async {
-                        await _store.toggleBookmark(_tab.title, _tab.url);
-                        setState(() {});
-                      },
-                    ),
-                  IconButton(
-                    icon: Icon(
-                      (_tab.progress > 0 && _tab.progress < 1)
-                          ? Icons.close
-                          : Icons.refresh,
-                      size: 20,
-                      color: const Color(0xFF8FA3BF),
-                    ),
-                    onPressed: () {
-                      if (_tab.progress > 0 && _tab.progress < 1) {
-                        _tab.controller?.stopLoading();
-                      } else {
-                        _tab.controller?.reload();
-                      }
-                    },
-                  ),
-                ],
+      child: Container(
+        decoration: BoxDecoration(
+          color: _tab.incognito
+              ? const Color(0xFF2A2438)
+              : const Color(0xFF1E2632),
+          borderRadius: BorderRadius.circular(28),
+        ),
+        child: Row(
+          children: [
+            const SizedBox(width: 12),
+            Icon(
+              _tab.incognito
+                  ? Icons.visibility_off
+                  : (_tab.url.startsWith('https')
+                      ? Icons.lock
+                      : Icons.search),
+              size: 18,
+              color: const Color(0xFF8FA3BF),
+            ),
+            Expanded(
+              child: TextField(
+                controller: _addressCtrl,
+                focusNode: _addressFocus,
+                textDirection: TextDirection.ltr,
+                textAlign: TextAlign.left,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.go,
+                style: const TextStyle(fontSize: 15),
+                decoration: const InputDecoration(
+                  hintText: 'ابحث أو اكتب رابط',
+                  hintStyle: TextStyle(color: Color(0xFF64748F)),
+                  border: InputBorder.none,
+                  contentPadding:
+                      EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                ),
+                onChanged: (v) =>
+                    setState(() => _suggestions = _store.suggestions(v)),
+                onSubmitted: _submitAddress,
               ),
             ),
-          ),
-        ],
+            if (!_tab.isHome)
+              IconButton(
+                icon: Icon(
+                  bookmarked ? Icons.star : Icons.star_border,
+                  color: bookmarked
+                      ? const Color(0xFFFFC24B)
+                      : const Color(0xFF8FA3BF),
+                  size: 20,
+                ),
+                onPressed: () async {
+                  await _store.toggleBookmark(_tab.title, _tab.url);
+                  setState(() {});
+                },
+              ),
+            IconButton(
+              icon: const Icon(Icons.refresh,
+                  size: 20, color: Color(0xFF8FA3BF)),
+              onPressed: () => _tab.controller?.reload(),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -422,68 +445,11 @@ class _BrowserPageState extends State<BrowserPage> {
     );
   }
 
-  Widget _webView(BrowserTab tab) {
-    tab.pullToRefresh ??= PullToRefreshController(
-      settings: PullToRefreshSettings(color: const Color(0xFF4F8CFF)),
-      onRefresh: () => tab.controller?.reload(),
-    );
-    tab.findController ??= FindInteractionController();
-    return InAppWebView(
-      initialUrlRequest: URLRequest(url: WebUri(tab.url)),
-      initialSettings: _settings(tab),
-      pullToRefreshController: tab.pullToRefresh,
-      findInteractionController: tab.findController,
-      onWebViewCreated: (c) => tab.controller = c,
-      onLoadStart: (c, url) {
-        setState(() {
-          tab.url = url?.toString() ?? tab.url;
-          tab.progress = 0.05;
-          if (tab.id == _tab.id) _syncAddress();
-        });
-      },
-      onProgressChanged: (c, p) {
-        setState(() => tab.progress = p / 100);
-        if (p == 100) tab.pullToRefresh?.endRefreshing();
-      },
-      onLoadStop: (c, url) async {
-        tab.pullToRefresh?.endRefreshing();
-        final title = await c.getTitle() ?? '';
-        setState(() {
-          tab.url = url?.toString() ?? tab.url;
-          if (title.isNotEmpty) tab.title = title;
-          tab.progress = 1;
-          if (tab.id == _tab.id) _syncAddress();
-        });
-        if (!tab.incognito) {
-          await _store.addHistory(tab.title, tab.url);
-        }
-      },
-      onTitleChanged: (c, title) {
-        if (title != null && title.isNotEmpty) {
-          setState(() => tab.title = title);
-        }
-      },
-      shouldOverrideUrlLoading: (c, action) async {
-        final url = action.request.url?.toString() ?? '';
-        if (url.startsWith('http://') ||
-            url.startsWith('https://') ||
-            url.startsWith('about:')) {
-          return NavigationActionPolicy.ALLOW;
-        }
-        // روابط تطبيقات خارجية (tel:, mailto:, intent:) ما نفتحهاش جوه
-        return NavigationActionPolicy.CANCEL;
-      },
-      onCreateWindow: (c, req) async {
-        final url = req.request.url?.toString();
-        if (url != null && url.isNotEmpty) {
-          _newTab(incognito: tab.incognito, url: url);
-        }
-        return true;
-      },
-      onReceivedError: (c, req, err) {
-        tab.pullToRefresh?.endRefreshing();
-      },
-    );
+  void _findInPage(bool forward) {
+    final text = _findCtrl.text.replaceAll("'", r"\'");
+    if (text.isEmpty) return;
+    _tab.controller
+        ?.runJavaScript("window.find('$text', false, ${!forward}, true)");
   }
 
   Widget _findBar() {
@@ -500,27 +466,22 @@ class _BrowserPageState extends State<BrowserPage> {
                 hintText: 'بحث في الصفحة',
                 border: InputBorder.none,
               ),
-              onChanged: (v) {
-                if (v.isEmpty) {
-                  _tab.findController?.clearMatches();
-                } else {
-                  _tab.findController?.findAllAsync(find: v);
-                }
-              },
+              onSubmitted: (_) => _findInPage(true),
             ),
           ),
           IconButton(
             icon: const Icon(Icons.keyboard_arrow_up),
-            onPressed: () => _tab.findController?.findNext(forward: false),
+            onPressed: () => _findInPage(false),
           ),
           IconButton(
             icon: const Icon(Icons.keyboard_arrow_down),
-            onPressed: () => _tab.findController?.findNext(forward: true),
+            onPressed: () => _findInPage(true),
           ),
           IconButton(
             icon: const Icon(Icons.close),
             onPressed: () {
-              _tab.findController?.clearMatches();
+              _tab.controller?.runJavaScript(
+                  'window.getSelection().removeAllRanges()');
               setState(() => _findMode = false);
             },
           ),
@@ -737,7 +698,7 @@ class _BrowserPageState extends State<BrowserPage> {
                       Navigator.pop(ctx);
                       setState(() => _tab.desktopMode = v);
                       await _tab.controller
-                          ?.setSettings(settings: _settings(_tab));
+                          ?.setUserAgent(v ? _desktopUA : null);
                       _tab.controller?.reload();
                     },
                   ),
@@ -748,7 +709,6 @@ class _BrowserPageState extends State<BrowserPage> {
                     onChanged: (v) async {
                       Navigator.pop(ctx);
                       await _store.setAdBlock(v);
-                      await _applySettingsToAll();
                       _tab.controller?.reload();
                       setState(() {});
                     },
@@ -760,8 +720,11 @@ class _BrowserPageState extends State<BrowserPage> {
                     onChanged: (v) async {
                       Navigator.pop(ctx);
                       await _store.setDarkPages(v);
-                      await _applySettingsToAll();
-                      _tab.controller?.reload();
+                      if (v) {
+                        _applyDark(_tab);
+                      } else {
+                        _removeDark(_tab);
+                      }
                       setState(() {});
                     },
                   ),
@@ -770,8 +733,7 @@ class _BrowserPageState extends State<BrowserPage> {
                     title: const Text('نسخ الرابط'),
                     onTap: () async {
                       Navigator.pop(ctx);
-                      await Clipboard.setData(
-                          ClipboardData(text: _tab.url));
+                      await Clipboard.setData(ClipboardData(text: _tab.url));
                       if (mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('اتنسخ الرابط')),
@@ -992,10 +954,10 @@ class _BrowserPageState extends State<BrowserPage> {
                       subtitle: const Text('سجل وكوكيز وكاش'),
                       onTap: () async {
                         await _store.clearHistory();
-                        await CookieManager.instance().deleteAllCookies();
-                        await WebStorageManager.instance().deleteAllData();
+                        await WebViewCookieManager().clearCookies();
                         for (final t in _tabs) {
                           await t.controller?.clearCache();
+                          await t.controller?.clearLocalStorage();
                         }
                         if (ctx.mounted) Navigator.pop(ctx);
                         if (mounted) {
