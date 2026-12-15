@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:google_mlkit_document_scanner/google_mlkit_document_scanner.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -147,6 +148,71 @@ Future<List<String>> runScanner() async {
   }
 }
 
+/// بديل لو الماسح الذكي مش متاح على الجهاز: تصوير بالكاميرا أو اختيار من المعرض
+Future<List<String>> fallbackCapture(BuildContext context, Object error) async {
+  final choice = await showDialog<String>(
+    context: context,
+    builder: (ctx) => Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        title: const Text('الماسح الذكي مش شغال'),
+        content: Text(
+          'خدمات جوجل على جهازك مش قادرة تشغل الماسح دلوقتي.\n'
+          'تقدر تصور الصفحات بالكاميرا العادية أو تختار صور من المعرض، '
+          'والتطبيق هيحولها PDF بنفس الفلاتر.\n\n'
+          'تفاصيل الخطأ: $error',
+          style: const TextStyle(height: 1.6),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'gallery'),
+              child: const Text('من المعرض')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'camera'),
+              child: const Text('تصوير')),
+        ],
+      ),
+    ),
+  );
+  if (choice == null || !context.mounted) return [];
+  final picker = ImagePicker();
+  if (choice == 'gallery') {
+    final picked = await picker.pickMultiImage(imageQuality: 92);
+    return picked.map((f) => f.path).toList();
+  }
+  final paths = <String>[];
+  while (context.mounted) {
+    final shot = await picker.pickImage(
+        source: ImageSource.camera, imageQuality: 92);
+    if (shot == null) break;
+    paths.add(shot.path);
+    if (!context.mounted) break;
+    final more = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text('اتصورت ${paths.length} صفحة'),
+          content: const Text('تصور صفحة كمان ولا نخلص؟'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('خلاص')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('صفحة كمان')),
+          ],
+        ),
+      ),
+    );
+    if (more != true) break;
+  }
+  return paths;
+}
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -184,18 +250,20 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _scanNew() async {
+    List<String> images;
     try {
-      final images = await runScanner();
-      if (images.isEmpty || !mounted) return;
-      final now = DateTime.now();
-      final name =
-          'مستند ${now.day}/${now.month}/${now.year} ${now.hour}:${now.minute.toString().padLeft(2, '0')}';
-      final doc = await _store.create(name, images);
-      await _reload();
-      if (mounted) _openDoc(doc);
+      images = await runScanner();
     } catch (e) {
-      _showError('حصلت مشكلة في المسح، جرب تاني');
+      if (!mounted) return;
+      images = await fallbackCapture(context, e);
     }
+    if (images.isEmpty || !mounted) return;
+    final now = DateTime.now();
+    final name =
+        'مستند ${now.day}/${now.month}/${now.year} ${now.hour}:${now.minute.toString().padLeft(2, '0')}';
+    final doc = await _store.create(name, images);
+    await _reload();
+    if (mounted) _openDoc(doc);
   }
 
   void _openDoc(ScanDocument doc) {
@@ -503,17 +571,16 @@ class _DocumentPageState extends State<DocumentPage> {
   ScanDocument get doc => widget.doc;
 
   Future<void> _addPages() async {
+    List<String> images;
     try {
-      final images = await runScanner();
-      if (images.isEmpty) return;
-      await widget.store.appendPages(doc, images);
-      if (mounted) setState(() {});
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('حصلت مشكلة في المسح، جرب تاني')));
-      }
+      images = await runScanner();
+    } catch (e) {
+      if (!mounted) return;
+      images = await fallbackCapture(context, e);
     }
+    if (images.isEmpty) return;
+    await widget.store.appendPages(doc, images);
+    if (mounted) setState(() {});
   }
 
   Future<String> _export() async {
