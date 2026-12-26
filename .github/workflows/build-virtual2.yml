@@ -1,0 +1,28 @@
+name: Build Virtual Space
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build-virtual2.yml']
+permissions: {contents: write}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - run: |
+          S=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | $S --licenses >/dev/null || true
+          $S "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+      - run: git clone https://github.com/Black00Z/Blacks-BlackBox.git upstream && cd upstream && git checkout ef0b30d
+      - id: build
+        run: |
+          cd upstream && chmod +x gradlew
+          set -o pipefail
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee ../build.log
+      - if: failure() && steps.build.outcome == 'failure'
+        run: tail -n 80 build.log | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error::BUILDFAIL $l"; done
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          cp $(ls upstream/app/build/outputs/apk/debug/*universal*debug.apk | head -n 1) virtual-space.apk
+          gh release create "virtual-v1.0.${{ github.run_number }}" virtual-space.apk --repo "${{ github.repository }}" --notes "Virtual Space APK"
